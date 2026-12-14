@@ -6,6 +6,7 @@ dist/
 # 浏览器测试产生的本地配置目录
 edge-profile*/
 playwright-report/
+output/playwright/
 test-results/
 
 # 编辑器
