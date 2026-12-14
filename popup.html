@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header>
+  <div class="orbs" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="hd-inner">
+    <div class="brand">
+      <div class="logo">保</div>
+      <div>
+        <h1>保研赛事提醒</h1>
+        <div class="sub" id="schoolBadge">南京大学 · 推免加分赛事日历</div>
+      </div>
+    </div>
+    <div class="controls">
+      <label class="ctl">学校
+        <select id="school">
+          <option value="nju" selected>南京大学</option>
+          <option value="other">其他高校（通用）</option>
+        </select>
+      </label>
+      <label class="ctl">专业
+        <select id="major"></select>
+      </label>
+      <label class="ctl">提前
+        <select id="leadDays">
+          <option value="7">7 天</option>
+          <option value="14" selected>14 天</option>
+          <option value="30">30 天</option>
+        </select>
+      </label>
+      <label class="ctl chk" title="网页右下角悬浮窗"><input type="checkbox" id="widget" checked><span>悬浮窗</span></label>
+      <button id="importBtn" class="btn-import" title="导入本校推免加分政策 PDF，自动识别认定赛事">＋ 导入政策PDF</button>
+      <button id="delSchool" class="btn-del" hidden>删除该校政策</button>
+    </div>
+  </div>
+</header>
+
+<section id="stats" class="stats" aria-label="概览"></section>
+<nav id="filters" class="filters" aria-label="状态筛选"></nav>
+
+<div id="importPanel" class="import-panel" hidden>
+  <div class="ip-hd">📄 <span id="ipFile"></span></div>
+  <label class="ip-name">学校名称 <input id="schoolName" type="text" placeholder="如：东南大学"></label>
+  <div class="ip-preview" id="pdfPreview"></div>
+  <div class="ip-actions">
+    <button id="ipSave" class="btn-primary">保存并启用</button>
+    <button id="ipCancel" class="btn-ghost">取消</button>
+  </div>
+</div>
+
+<div id="policy" class="policy"></div>
+<main id="list"></main>
+
+<footer>
+  时间多为按往年通知推算的<b>预计值</b>，报名前务必点开官网核实当届通知；加分口径以学校及学院当年推免细则为准。
+</footer>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<input type="file" id="pdfFile" accept="application/pdf,.pdf" hidden>
+<script src="vendor/pdf.min.js"></script>
+<script src="data.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>
