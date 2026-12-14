@@ -707,6 +707,16 @@ function competitionsFor(settings) {
   );
 }
 
+// 弹窗、标签页、后台都可能修改设置。跨上下文串行完成整次读、改、写。
+function updateSettings(change) {
+  return navigator.locks.request('baoyan-settings', async () => {
+    const { settings: raw } = await chrome.storage.local.get('settings');
+    const settings = readSettings(raw);
+    change(settings);
+    await chrome.storage.local.set({ settings });
+  });
+}
+
 function confidenceLabel(c) {
   return c === 'high' ? '往年官方时间' : c === 'medium' ? '往年参考·或调整' : '粗略估计·以官网为准';
 }
@@ -755,6 +765,6 @@ const ALIASES = {
 };
 
 globalThis.BAOYAN = {
-  MAJORS, POLICY, COMPETITIONS, ALIASES, readSettings, competitionsFor,
+  MAJORS, POLICY, COMPETITIONS, ALIASES, readSettings, updateSettings, competitionsFor,
   getSchedule, topUpcoming, dueWithin, daysUntil, dateKey, fmtDate, confidenceLabel, parseDate,
 };

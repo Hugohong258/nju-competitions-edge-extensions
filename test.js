@@ -44,7 +44,7 @@ check('数模 2027-09', s.regEnd.getFullYear() === 2027 && s.regEnd.getMonth() =
 // 南大创新训练：2025-11-18 已过 → 预计 2026-11-18 也已过 → 2027-11-18
 s = v('nju-cxcy');
 check('创新训练 2027-11-18', s.regEnd.getFullYear() === 2027 && s.regEnd.getMonth() === 10 && s.regEnd.getDate() === 18, s.regEnd);
-check('创新训练纸质材料 2027-11-15', s.submission.getDate() === 15 && s.submission.getMonth() === 10, s.submission);
+check('创新训练纸质材料 2027-11-15', D.dateKey(s.submission) === '2027-11-15', s.submission);
 
 // 南大创业训练：2025-03-23 已过 → 2027-03-23
 s = v('nju-cycy');
@@ -88,9 +88,9 @@ check('生科竞赛 open 官方', s.status === 'open' && !s.estimated && s.regEn
 s = v('lilv');
 check('理律杯 2027-05-18', s.regStart.getFullYear() === 2027 && s.regStart.getMonth() === 4 && s.regStart.getDate() === 18, s.regStart);
 
-// 化学实验大赛：奇数年周期，官方 2027 届窗口未截止直接采用
+// 化学实验大赛：奇数年周期，2027 届仍为分赛区参考时间
 s = v('chemlab');
-check('化学实验 2027 官方', s.regEnd.getFullYear() === 2027 && s.regEnd.getMonth() === 5, s.regEnd);
+check('化学实验 2027 参考时间', s.estimated && s.regEnd.getFullYear() === 2027 && s.regEnd.getMonth() === 5, s.regEnd);
 
 // 市调大赛：第十七届(2026-10-31)已截止 → 预计 2027-10-31
 s = v('cssc');

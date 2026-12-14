@@ -97,11 +97,25 @@ async function check() {
   if (changed) await chrome.storage.local.set({ fired });
 }
 
-// 启动、闹钟和设置修改可能同时到达。串行读写，避免同一节点被重复通知。
-let checks = Promise.resolve();
+// 同时到达的请求合并为下一轮检查，避免并发读写 fired 或重复扫描旧设置。
+let checking = null;
+let requested = false;
+async function runChecks() {
+  while (requested) {
+    requested = false;
+    try {
+      await check();
+    } catch (error) {
+      console.error('赛事提醒检查失败', error);
+    }
+  }
+  checking = null;
+}
+
 function recheck() {
-  checks = checks.then(check).catch(error => console.error('赛事提醒检查失败', error));
-  return checks;
+  requested = true;
+  checking ??= runChecks();
+  return checking;
 }
 
 function updateAlarm() {
@@ -135,8 +149,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     // 网页脚本只传赛事 ID，网址始终来自内置数据。
     openCompetition(msg.id);
   } else if (msg?.type === 'hideWidget') {
-    chrome.storage.local.get('settings')
-      .then(({ settings }) => chrome.storage.local.set({ settings: { ...settings, widget: false } }))
+    D.updateSettings(settings => { settings.widget = false; })
       .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
     return true;
   }

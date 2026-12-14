@@ -56,8 +56,15 @@ function worker(day, ids = ['lanqiao']) {
     },
     tabs: { async create({ url }) { tabs.push(url); } },
   };
+  const queues = new Map();
+  function request(name, fn) {
+    const result = (queues.get(name) || Promise.resolve()).then(fn);
+    queues.set(name, result.catch(() => {}));
+    return result;
+  }
   const context = vm.createContext({
     chrome, Date: Clock, importScripts: run,
+    navigator: { locks: { request } },
     console: { warn: (...args) => warnings.push(args), error: (...args) => errors.push(args) },
   });
   function run(file) {
@@ -67,7 +74,7 @@ function worker(day, ids = ['lanqiao']) {
   run('background.js');
   for (const c of context.BAOYAN.COMPETITIONS) if (!ids.includes(c.id)) state.settings.disabled[c.id] = true;
   return {
-    chrome, state, sent, tabs, cleared, warnings, writes, now,
+    chrome, state, sent, tabs, cleared, warnings, writes, now, update: context.BAOYAN.updateSettings,
     async check() {
       await chrome.runtime.onStartup.fire();
       assert.deepEqual(errors, []);
@@ -183,4 +190,30 @@ test('关闭赛事后角标、悬浮窗和通知同步排除该项', async () =>
   assert.equal(w.sent.length, 0);
   assert.deepEqual(w.state.widgetState, []);
   assert.equal(w.chrome.action.badge, '');
+});
+
+test('同时修改两项赛事并关闭网页悬浮窗，保留所有修改和政策', async () => {
+  const w = worker('2026-12-17', ['lanqiao', 'neccs']);
+  w.state.settings.schools = [{ id: 'test', text: '学校政策' }];
+  await Promise.all([
+    w.update(s => { s.disabled.lanqiao = true; }),
+    new Promise(resolve => w.chrome.runtime.onMessage.fire({ type: 'hideWidget' }, {}, resolve)),
+    w.update(s => { s.disabled.neccs = true; }),
+  ]);
+  assert.equal(w.state.settings.widget, false);
+  assert.equal(w.state.settings.disabled.neccs, true);
+  assert.equal(w.state.settings.disabled.lanqiao, true);
+  assert.equal(w.state.settings.schools[0].text, '学校政策');
+});
+
+test('一次存储失败不会阻塞后续修改', async () => {
+  const w = worker('2026-12-17');
+  const storage = w.chrome.storage.local;
+  const set = storage.set;
+  storage.set = async () => { throw Error('quota'); };
+  await assert.rejects(w.update(s => { s.disabled.lanqiao = true; }), /quota/);
+  storage.set = set;
+  await w.update(s => { s.leadDays = 7; });
+  assert.equal(w.state.settings.leadDays, 7);
+  assert.equal(w.state.settings.disabled.lanqiao, undefined);
 });
