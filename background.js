@@ -50,7 +50,7 @@ function dueReminder(view, point, leadDays, now, fired) {
 function widgetSummary(views) {
   return views.slice(0, 2).map(({ c, v }) => ({
     id: c.id, name: c.short, days: v.daysTo, estimated: v.estimated,
-    date: D.fmtDate(v.target), label: v.targetLabel,
+    date: D.fmtDate(v.target), day: D.dateKey(v.target), label: v.targetLabel,
   }));
 }
 

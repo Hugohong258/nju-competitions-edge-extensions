@@ -172,6 +172,7 @@ test('待提交状态独立触发提醒，网页摘要限两条且不带学校�
   assert.match(w.sent[0].title, /材料提交截止/);
   assert.equal(w.state.widgetState.length, 2);
   assert.equal(w.state.widgetState[0].id, 'fpga');
+  assert.equal(w.state.widgetState[0].day, '2026-11-04');
   assert.equal(w.state.widgetState[0].days, 1);
   assert.doesNotMatch(JSON.stringify(w.state.widgetState), /政策正文/);
   w.chrome.runtime.onMessage.fire({ type: 'open', url: 'https://example.com' });

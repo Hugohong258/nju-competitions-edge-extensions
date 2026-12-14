@@ -14,7 +14,7 @@
   root.classList.add(isPopup ? 'is-popup' : 'is-tab');
   if (isPopup) {
     var w = 720;
-    try { w = Math.max(360, Math.min(720, ((window.screen && screen.availWidth) || 720) - 40)); } catch (e) {}
+    try { w = Math.max(300, Math.min(720, ((window.screen && screen.availWidth) || 760) - 30)); } catch (e) {}
     root.style.setProperty('--popup-w', w + 'px');
   }
 })();
