@@ -252,6 +252,7 @@ const COMPETITIONS = [
   },
   {
     id: 'nju-cxcy',
+    school: 'nju',
     name: '南京大学大学生创新训练计划（大创·创新训练）',
     short: '南大创新训练',
     majors: ALL_MAJORS,
@@ -270,6 +271,7 @@ const COMPETITIONS = [
   },
   {
     id: 'nju-cycy',
+    school: 'nju',
     name: '南京大学大学生创业训练计划（大创·创业训练）',
     short: '南大创业训练',
     majors: ALL_MAJORS,
@@ -595,38 +597,24 @@ const COMPETITIONS = [
 
 /* ---------------- 日程推算 ---------------- */
 
-function parseDate(s, endOfDay) {
+function parseDate(s, endOfDay = false, shift = 0) {
   if (!s) return null;
-  const [y, m, d] = s.split('-').map(Number);
-  return endOfDay ? new Date(y, m - 1, d, 23, 59, 59) : new Date(y, m - 1, d, 0, 0, 0);
+  const [year, month, day] = s.split('-').map(Number);
+  const y = year + shift;
+  // 2 月 29 日推算到平年时，以当月最后一天为准。
+  const d = Math.min(day, new Date(y, month, 0).getDate());
+  return endOfDay ? new Date(y, month - 1, d, 23, 59, 59, 999) : new Date(y, month - 1, d);
 }
 
-function md(s) { return s.slice(5); } // 'YYYY-MM-DD' -> 'MM-DD'
-
-function makeDate(year, monthDay, endOfDay) {
-  const [m, d] = monthDay.split('-').map(Number);
-  return endOfDay ? new Date(year, m - 1, d, 23, 59, 59) : new Date(year, m - 1, d);
-}
-
-function fitCycle(year, cycle) {
-  if (cycle === 'odd')  { while (year % 2 !== 1) year++; }
-  if (cycle === 'even') { while (year % 2 !== 0) year++; }
-  return year;
-}
-
-/* 把往年 MM-DD 滚动到 now 之后的最近一届（尊重奇偶年周期） */
-function rollForward(monthDay, now, cycle) {
-  let y = now.getFullYear();
-  let d = makeDate(y, monthDay, true);
-  if (d < now) y++;
-  y = fitCycle(y, cycle);
-  return makeDate(y, monthDay, true);
+function dateKey(date) {
+  const pad = n => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 function daysUntil(date, now) {
-  const a = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const b = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  return Math.max(0, Math.round((b - a) / 86400000));
+  // 比较本地日历日，避免夏令时切换导致一天不满或超过 24 小时。
+  const day = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  return Math.max(0, (day(date) - day(now)) / 86400000);
 }
 
 function fmtDate(d) {
@@ -634,77 +622,112 @@ function fmtDate(d) {
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
-/* 返回某赛事当前/下一届的日程视图 */
-function getSchedule(comp, now) {
-  now = now || new Date();
-  const hist = comp.history || [];
-
-  // 1) 官方已公布且尚未截止的届次，直接采用
-  for (const h of hist) {
-    const end = parseDate(h.regEnd, true);
-    if (end && end >= now) {
-      const start = parseDate(h.regStart, false);
-      return buildView(comp, h, start, end, parseDate(h.submission, true), false, now);
-    }
+function milestones({ regStart, regEnd, submission }) {
+  const points = [];
+  if (regStart) points.push({ key: 'open', date: regStart, label: '报名开始' });
+  if (submission && +submission === +regEnd) {
+    points.push({ key: 'both', date: regEnd, label: '报名及提交截止' });
+  } else {
+    points.push({ key: 'deadline', date: regEnd, label: '报名截止' });
+    if (submission) points.push({ key: 'submit', date: submission, label: '材料提交截止' });
   }
-
-  // 2) 用最近一届（或粗略估计）推算下一届
-  const base = hist.length ? hist[hist.length - 1] : null;
-  const regEndMD = base ? md(base.regEnd) : (comp.estimateMD && comp.estimateMD.regEnd);
-  if (!regEndMD) return null;
-  const regEnd = rollForward(regEndMD, now, comp.cycle);
-  const year = regEnd.getFullYear();
-
-  let regStart = null;
-  const startMD = base && base.regStart ? md(base.regStart) : (comp.estimateMD && comp.estimateMD.regStart);
-  if (startMD) {
-    regStart = makeDate(year, startMD, false);
-    if (regStart > regEnd) regStart = makeDate(year - 1, startMD, false); // 跨年报名窗口
-  }
-  let submission = null;
-  if (base && base.submission) {
-    submission = makeDate(year, md(base.submission), true);
-    if (submission < regEnd) submission = makeDate(year + 1, md(base.submission), true);
-  }
-  const pseudo = base
-    ? { year, label: base.label ? `${year}年（预计）` : `${year}年（预计）`, eventText: base.eventText, approx: base.approx }
-    : { year, label: `${year}年（预计）`, eventText: comp.note, approx: true };
-  return buildView(comp, pseudo, regStart, regEnd, submission, true, now);
+  return points.sort((a, b) => a.date - b.date);
 }
 
-function buildView(comp, h, regStart, regEnd, submission, estimated, now) {
-  let status, daysTo, target;
-  if (regStart && now < regStart) {
-    status = 'upcoming'; daysTo = daysUntil(regStart, now); target = regStart;
-  } else if (!regStart && regEnd && now <= regEnd) {
-    // 开始日期未知：只倒计时截止日，不声称"报名进行中"
-    status = 'pending'; daysTo = daysUntil(regEnd, now); target = regEnd;
-  } else if (regEnd && now <= regEnd) {
-    status = 'open'; daysTo = daysUntil(regEnd, now); target = regEnd;
-  } else {
-    status = 'closed'; daysTo = null; target = null;
-  }
+function buildView(comp, h, now, shift = 0, projected = false) {
+  // 整届一起平移，保留报名、交件和届次之间的年份差。
+  const regStart = parseDate(h.regStart, false, shift);
+  const regEnd = parseDate(h.regEnd, true, shift);
+  const submission = parseDate(h.submission, true, shift);
+  if (!regEnd || (regEnd < now && (!submission || submission < now))) return null;
+
+  let status;
+  if (regEnd < now) status = 'submission';
+  else if (!regStart) status = 'pending';
+  else status = now < regStart ? 'upcoming' : 'open';
+
+  const points = milestones({ regStart, regEnd, submission });
+  const next = points.find(p => p.key === 'open' ? p.date > now : p.date >= now);
+  const year = h.year + shift;
   return {
-    comp, year: h.year, label: h.label || `${h.year}年`,
-    regStart, regEnd, submission,
-    eventText: h.eventText || '',
-    estimated: estimated || !!h.approx,
-    status, daysTo, target,
+    comp, year, label: projected ? `${year}年（预计）` : h.label || `${year}年`,
+    regStart, regEnd, submission, status, points,
+    // 往届具体比赛日期只在历史中展示，避免被误读为下一届的安排。
+    eventText: projected ? '' : h.eventText || '',
+    estimated: projected || !!h.approx,
+    target: next.date, targetLabel: next.label, daysTo: daysUntil(next.date, now),
   };
+}
+
+function getSchedule(comp, now = new Date()) {
+  const hist = comp.history || [];
+  for (const h of hist) {
+    const view = buildView(comp, h, now);
+    if (view) return view;
+  }
+
+  let base = hist.at(-1);
+  if (!base) {
+    const md = comp.estimateMD;
+    if (!md?.regEnd) return null;
+    const year = now.getFullYear();
+    const startYear = md.regStart > md.regEnd ? year - 1 : year;
+    base = { year, regEnd: `${year}-${md.regEnd}`, regStart: md.regStart && `${startYear}-${md.regStart}` };
+  }
+  if (!base.regEnd) return null;
+  const last = base.submission > base.regEnd ? base.submission : base.regEnd;
+  let shift = now.getFullYear() - Number(last.slice(0, 4));
+  const parity = { odd: 1, even: 0 }[comp.cycle];
+  if (parity != null && (base.year + shift) % 2 !== parity) shift++;
+  return buildView(comp, base, now, shift, true)
+    || buildView(comp, base, now, shift + (parity == null ? 1 : 2), true);
+}
+
+function dueWithin(view, now, days = 30) {
+  return view.points.some(p => p.key !== 'open' && p.date >= now && daysUntil(p.date, now) <= days);
+}
+
+function readSettings(raw) {
+  const s = raw || {};
+  const schools = Array.isArray(s.schools) ? s.schools : [];
+  return {
+    ...s,
+    schools,
+    school: s.school === 'other' || schools.some(item => item.id === s.school) ? s.school : 'nju',
+    major: MAJORS.some(m => m.id === s.major) ? s.major : 'ee',
+    leadDays: [7, 14, 30].includes(s.leadDays) ? s.leadDays : 14,
+    widget: s.widget !== false,
+    disabled: s.disabled || {},
+  };
+}
+
+function competitionsFor(settings) {
+  return COMPETITIONS.filter(c =>
+    c.majors.includes(settings.major) && (!c.school || c.school === settings.school)
+  );
+}
+
+// 弹窗、标签页、后台都可能修改设置。跨上下文串行完成整次读、改、写。
+function updateSettings(change) {
+  return navigator.locks.request('baoyan-settings', async () => {
+    const { settings: raw } = await chrome.storage.local.get('settings');
+    const settings = readSettings(raw);
+    change(settings);
+    await chrome.storage.local.set({ settings });
+  });
 }
 
 function confidenceLabel(c) {
   return c === 'high' ? '往年官方时间' : c === 'medium' ? '往年参考·或调整' : '粗略估计·以官网为准';
 }
 
-/* 取时间上最临近的 n 项赛事（按最近节点日期升序：报名中取截止日，未开始取开始日） */
-function topUpcoming(comps, now, n) {
-  now = now || new Date();
+/* 弹窗和悬浮窗按同一个时间节点排序。 */
+function topUpcoming(comps, now = new Date(), n = 2) {
   return comps
     .map(c => ({ c, v: getSchedule(c, now) }))
-    .filter(x => x.v && x.v.status !== 'closed' && x.v.target)
+    .filter(x => x.v)
     .sort((a, b) => a.v.target - b.v.target)
-    .slice(0, n || 2);
+    .slice(0, n);
 }
 
 /* 各校政策 PDF 文本中用于识别"本校认定赛事"的别名 */
@@ -741,4 +764,7 @@ const ALIASES = {
   dgs: ['广告艺术大赛', '大广赛'],
 };
 
-globalThis.BAOYAN = { MAJORS, POLICY, COMPETITIONS, ALIASES, getSchedule, topUpcoming, daysUntil, fmtDate, confidenceLabel, parseDate };
+globalThis.BAOYAN = {
+  MAJORS, POLICY, COMPETITIONS, ALIASES, readSettings, updateSettings, competitionsFor,
+  getSchedule, topUpcoming, dueWithin, daysUntil, dateKey, fmtDate, confidenceLabel, parseDate,
+};

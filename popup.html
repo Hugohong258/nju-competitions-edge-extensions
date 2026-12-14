@@ -3,69 +3,106 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>保研赛事提醒</title>
 <script src="popup-mode.js"></script>
 <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-<div id="narrowHint" class="narrow-hint" hidden>窗口过窄：按 Ctrl + 0 复位页面缩放后重新打开弹窗</div>
+<div class="narrow-hint">窗口过窄，请按 Ctrl + 0 复位缩放后重新打开弹窗。</div>
 <header>
-  <div class="orbs" aria-hidden="true"><i></i><i></i><i></i></div>
-  <div class="hd-inner">
+  <div class="frame">
     <div class="brand">
-      <div class="logo">保</div>
-      <div>
-        <h1>保研赛事提醒</h1>
-        <div class="sub" id="schoolBadge">南京大学 · 推免加分赛事日历</div>
+      <span class="logo" aria-hidden="true">保</span>
+      <h1>保研赛事提醒</h1>
+      <time id="today"></time>
+      <div class="actions">
+        <button id="importBtn" title="在本地解析学校推免政策 PDF">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>
+          导入政策 PDF
+        </button>
+        <button id="openTab" aria-label="在新标签页打开" title="在新标签页打开">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M9 5H4v15h15v-5"/></svg>
+        </button>
       </div>
     </div>
     <div class="controls">
-      <label class="ctl">学校
-        <select id="school">
-          <option value="nju" selected>南京大学</option>
-          <option value="other">其他高校（通用）</option>
-        </select>
-      </label>
-      <label class="ctl">专业
-        <select id="major"></select>
-      </label>
-      <label class="ctl">提前
-        <select id="leadDays">
-          <option value="7">7 天</option>
-          <option value="14" selected>14 天</option>
-          <option value="30">30 天</option>
-        </select>
-      </label>
-      <label class="ctl chk" title="网页右下角悬浮窗"><input type="checkbox" id="widget" checked><span>悬浮窗</span></label>
-      <button id="importBtn" class="btn-import" title="导入本校推免加分政策 PDF，自动识别认定赛事">＋ 导入政策PDF</button>
-      <button id="delSchool" class="btn-del" hidden>删除该校政策</button>
+      <label>学校<select id="school"></select></label>
+      <label>专业<select id="major"></select></label>
+      <label>提前<select id="leadDays">
+        <option value="7">7 天</option>
+        <option value="14" selected>14 天</option>
+        <option value="30">30 天</option>
+      </select></label>
+      <label class="widget">悬浮窗<input class="switch" type="checkbox" id="widget" checked></label>
     </div>
   </div>
 </header>
+<div class="frame">
+  <p id="notificationHint" role="status" hidden>浏览器已关闭本扩展的通知权限。若要收到系统提醒，请在浏览器设置中允许通知。</p>
+  <details class="policy" id="policy">
+    <summary>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM9 8h6m-6 4h6m-6 4h3"/></svg>
+      <b id="schoolBadge"></b>
+      <span>查看政策</span>
+    </summary>
+    <div id="policyBody"></div>
+    <button id="delSchool" class="danger" hidden>删除该校政策</button>
+  </details>
 
-<section id="stats" class="stats" aria-label="概览"></section>
-<nav id="filters" class="filters" aria-label="状态筛选"></nav>
-
-<div id="importPanel" class="import-panel" hidden>
-  <div class="ip-hd">📄 <span id="ipFile"></span></div>
-  <label class="ip-name">学校名称 <input id="schoolName" type="text" placeholder="如：东南大学"></label>
-  <div class="ip-preview" id="pdfPreview"></div>
-  <div class="ip-actions">
-    <button id="ipSave" class="btn-primary">保存并启用</button>
-    <button id="ipCancel" class="btn-ghost">取消</button>
+  <section id="stats" class="stats" aria-label="按赛事概览筛选">
+    <button data-filter="open"><strong></strong>报名中</button>
+    <button data-filter="due" title="30 天内报名或材料提交截止"><strong></strong>30 天内截止</button>
+    <button data-filter="soon"><strong></strong>60 天内开始</button>
+    <button data-filter="enabled"><strong></strong>已开启提醒</button>
+  </section>
+  <div class="tools">
+    <nav id="filters" aria-label="赛事筛选">
+      <button data-filter="all">全部 <span></span></button>
+      <button data-filter="upcoming">待报名 <span></span></button>
+      <button data-filter="submission">待提交 <span></span></button>
+      <button data-filter="disabled">已关闭 <span></span></button>
+    </nav>
+    <label class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.7"/><path d="m15 15 6 6"/></svg>
+      <input id="search" type="search" placeholder="搜索赛事或简称" aria-label="在当前专业中搜索赛事或简称" autocomplete="off">
+    </label>
   </div>
+  <div class="sr-only" role="status" id="results"></div>
+  <main id="list"></main>
+  <div class="empty" id="empty" hidden>
+    <p>当前条件下没有赛事</p>
+    <button id="reset">清除搜索和筛选</button>
+  </div>
+  <footer>标有「预计」的日期仅供参考，请在报名前核对当届通知。推免加分以学校和学院当年细则为准。</footer>
 </div>
 
-<div id="policy" class="policy"></div>
-<main id="list"></main>
-
-<footer>
-  时间多为按往年通知推算的<b>预计值</b>，报名前务必点开官网核实当届通知；加分口径以学校及学院当年推免细则为准。
-</footer>
-
-<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<dialog id="importPanel" aria-labelledby="importTitle">
+  <h2 id="importTitle">导入学校政策</h2>
+  <p id="ipFile" role="status"></p>
+  <label class="ip-name">学校名称<input id="schoolName" type="text" placeholder="如：东南大学"></label>
+  <div id="pdfPreview"></div>
+  <details id="ipMatches" hidden>
+    <summary id="ipMatchCount"></summary>
+    <div id="matchList"></div>
+  </details>
+  <p>文件仅在本地解析。请对照原文核对匹配结果，未匹配到的赛事也可手动勾选。</p>
+  <div class="dialog-actions">
+    <button id="ipCancel">取消</button>
+    <button class="primary" id="ipSave" disabled>保存并启用</button>
+  </div>
+</dialog>
+<dialog id="deletePanel" aria-labelledby="deleteTitle">
+  <h2 id="deleteTitle">删除该校政策？</h2>
+  <p id="deleteMessage"></p>
+  <div class="dialog-actions">
+    <button id="deleteCancel" autofocus>取消</button>
+    <button id="deleteConfirm" class="danger">确认删除</button>
+  </div>
+</dialog>
+<div id="toast" role="status" aria-live="polite"></div>
 <input type="file" id="pdfFile" accept="application/pdf,.pdf" hidden>
-<script src="vendor/pdf.min.js"></script>
 <script src="data.js"></script>
+<script src="policy.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>

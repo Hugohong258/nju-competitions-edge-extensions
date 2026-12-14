@@ -1,412 +1,370 @@
-/* 南大保研赛事提醒 v1.5 - 弹窗逻辑（概览统计 / 状态筛选 / 政策 PDF 导入 / 触发动画） */
+/* 弹窗与标签页共享同一视图。搜索和筛选只改变本页显示，不修改提醒设置。 */
 const D = globalThis.BAOYAN;
-const DEFAULT_SETTINGS = { school: 'nju', major: 'ee', leadDays: 14, widget: true, disabled: {}, schools: [] };
-let settings = { ...DEFAULT_SETTINGS };
-let pending = null;   // 待保存的 PDF 解析结果
-let filter = 'all';   // all | open | soon | closed
-let lastStats = null; // 上一轮统计值，用于数字滚动
-let toastTimer = null;
-
+const P = globalThis.BAOYAN_POLICY;
 const $ = id => document.getElementById(id);
 const $school = $('school'), $major = $('major'), $lead = $('leadDays'), $widget = $('widget');
-const $schoolBadge = $('schoolBadge'), $list = $('list'), $policy = $('policy');
-const $stats = $('stats'), $filters = $('filters'), $toast = $('toast');
-const $importBtn = $('importBtn'), $delSchool = $('delSchool'), $pdfFile = $('pdfFile');
-const $panel = $('importPanel'), $ipFile = $('ipFile'), $name = $('schoolName'), $preview = $('pdfPreview');
-const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const $list = $('list'), $query = $('search'), $panel = $('importPanel');
+const filterButtons = document.querySelectorAll('[data-filter]');
+let settings, entries = [], filter = 'all', renderedDay;
+let toastTimer, pending, parsing;
 
-if (globalThis.pdfjsLib) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('vendor/pdf.worker.min.js');
-}
-
-/* ---------- 动画小工具 ---------- */
-function replay(el, cls) { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); }
-
-function countUp(el, to, from) {
-  const start = Number.isFinite(from) ? from : 0;
-  if (reduceMotion || start === to) { el.textContent = to; return; }
-  const dur = 620, t0 = performance.now();
-  const step = t => {
-    const k = Math.min(1, (t - t0) / dur);
-    el.textContent = Math.round(start + (to - start) * (1 - Math.pow(1 - k, 3)));
-    if (k < 1) requestAnimationFrame(step);
-  };
-  requestAnimationFrame(step);
-}
-
-function toast(msg) {
-  $toast.textContent = msg;
-  replay($toast, 'show');
+function toast(message) {
+  $('toast').textContent = message;
+  $('toast').classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $toast.classList.remove('show'), 1700);
+  toastTimer = setTimeout(() => $('toast').classList.remove('show'), 2400);
 }
 
-/* ---------- 学校 ---------- */
-function currentSchool() {
-  return (settings.schools || []).find(s => s.id === settings.school) || null;
-}
-
-function rebuildSchoolOptions() {
-  const keep = settings.school;
-  $school.innerHTML = '<option value="nju">南京大学</option><option value="other">其他高校（通用）</option>';
-  for (const s of settings.schools || []) {
-    const o = document.createElement('option');
-    o.value = s.id; o.textContent = s.name + '（已导入）';
-    $school.appendChild(o);
+function syncSettings(raw) {
+  const next = D.readSettings(raw);
+  const schoolChanged = !settings || settings.school !== next.school
+    || settings.schools.length !== next.schools.length
+    || settings.schools.some((school, i) => school.id !== next.schools[i].id);
+  const majorChanged = settings?.major !== next.major;
+  settings = next;
+  if (schoolChanged) {
+    $school.replaceChildren(new Option('南京大学', 'nju'), new Option('其他高校（通用）', 'other'));
+    for (const s of settings.schools) $school.add(new Option(s.name + '（已导入）', s.id));
+    renderPolicy();
   }
-  $school.value = keep;
-  if (!$school.value) { settings.school = 'other'; $school.value = 'other'; }
-}
-
-function init() {
-  for (const m of D.MAJORS) {
-    const o = document.createElement('option');
-    o.value = m.id; o.textContent = m.name;
-    $major.appendChild(o);
+  $school.value = settings.school;
+  $major.value = settings.major;
+  $lead.value = String(settings.leadDays);
+  $widget.checked = settings.widget;
+  if (majorChanged || schoolChanged) {
+    filter = 'all';
+    $query.value = '';
+    buildCards();
+  } else {
+    applyFilters();
   }
-  chrome.storage.local.get('settings').then(({ settings: s }) => {
-    settings = Object.assign({}, DEFAULT_SETTINGS, s || {});
-    rebuildSchoolOptions();
-    $major.value = settings.major;
-    $lead.value = String(settings.leadDays);
-    $widget.checked = settings.widget !== false;
-    render();
-  });
-
-  $school.addEventListener('change', () => { save(); replay($schoolBadge, 'flash'); });
-  $major.addEventListener('change', () => { save(); replay($schoolBadge, 'flash'); });
-  $lead.addEventListener('change', save);
-  $widget.addEventListener('change', save);
-
-  $importBtn.addEventListener('click', () => $pdfFile.click());
-  $pdfFile.addEventListener('change', onPdfPicked);
-  $('ipSave').addEventListener('click', saveImport);
-  $('ipCancel').addEventListener('click', cancelImport);
-  $delSchool.addEventListener('click', () => {
-    settings.schools = (settings.schools || []).filter(s => s.id !== settings.school);
-    settings.school = 'other';
-    rebuildSchoolOptions();
-    save();
-    toast('已删除该校政策，回到通用模式');
-  });
-
-  $filters.addEventListener('click', e => {
-    const chip = e.target.closest('.chip');
-    if (!chip) return;
-    filter = chip.dataset.f;
-    render();
-  });
 }
 
-/* ---------- PDF 导入 ---------- */
-async function onPdfPicked() {
-  const file = $pdfFile.files && $pdfFile.files[0];
-  if (!file) return;
-  $ipFile.textContent = file.name + '（解析中…）';
-  $panel.hidden = false;
-  $preview.classList.add('loading');
+async function save(change, message) {
   try {
-    const buf = await file.arrayBuffer();
-    const doc = await pdfjsLib.getDocument({
-      data: new Uint8Array(buf),
-      cMapUrl: chrome.runtime.getURL('vendor/cmaps/'),
-      cMapPacked: true,
-    }).promise;
-    let text = '';
-    for (let i = 1; i <= doc.numPages; i++) {
-      const tc = await (await doc.getPage(i)).getTextContent();
-      text += tc.items.map(it => it.str).join('') + '\n';
-    }
-    const { summary, matches } = extractPolicy(text);
-    pending = { text, summary, matches, fileName: file.name };
-    $ipFile.textContent = file.name + `（${doc.numPages} 页）`;
-    $name.value = guessSchoolName(text, file.name);
-    const matchedNames = D.COMPETITIONS.filter(c => matches.includes(c.id)).map(c => c.short);
-    $preview.classList.remove('loading');
-    $preview.textContent =
-      (summary.length ? summary.join('\n') : '（未提取到明显的加分条款，请核对 PDF 是否为扫描件）') +
-      '\n\n识别到认定赛事：' + (matchedNames.join('、') || '无');
-  } catch (e) {
-    pending = null;
-    $ipFile.textContent = file.name;
-    $preview.classList.remove('loading');
-    $preview.textContent = '解析失败：' + e.message + '\n扫描件（图片型 PDF）暂不支持，请换文字版 PDF。';
+    await D.updateSettings(change);
+    if (message) toast(message);
+    return true;
+  } catch (error) {
+    console.error('保存设置失败', error);
+    syncSettings(settings);
+    const hint = '保存失败，请检查浏览器的扩展存储空间后重试。';
+    if ($panel.open) $('ipFile').textContent = hint;
+    else toast(hint);
+    return false;
   }
 }
 
-function guessSchoolName(text, fileName) {
-  const m = text.match(/([\u4e00-\u9fa5]{2,12}(?:大学|学院))/);
-  return m ? m[1] : fileName.replace(/\.pdf$/i, '');
+function currentSchool() {
+  return settings.schools.find(s => s.id === settings.school);
 }
 
-/* 句子级匹配：含否定词（不在/不予/除外…）的句子不计入认定 */
-function extractPolicy(text) {
-  const sentences = text.split(/[\n。；;]/).map(s => s.trim()).filter(s => s.length > 3);
-  const summary = sentences
-    .filter(s => /加分|不超过|认定|竞赛|大赛|一等奖|金奖|推免|免试/.test(s))
-    .slice(0, 8).map(s => (s.length > 90 ? s.slice(0, 90) + '…' : s));
-  const okSentences = sentences.filter(s => !/不在|不予|不认定|除外|不含|不计/.test(s));
-  const matches = D.COMPETITIONS
-    .filter(c => (D.ALIASES[c.id] || []).some(a => okSentences.some(s => s.includes(a))))
-    .map(c => c.id);
-  return { summary, matches };
-}
-
-function saveImport() {
-  if (!pending) { cancelImport(); return; }
-  const name = ($name.value || '').trim() || pending.fileName.replace(/\.pdf$/i, '');
-  const school = {
-    id: 'sch-' + Date.now(), name,
-    text: pending.text, summary: pending.summary, matches: pending.matches,
-    fileName: pending.fileName, addedAt: Date.now(),
-  };
-  settings.schools = [...(settings.schools || []), school];
-  settings.school = school.id;
-  pending = null;
-  $panel.hidden = true;
-  $pdfFile.value = '';
-  rebuildSchoolOptions();
-  save();
-  replay($schoolBadge, 'flash');
-  toast(`已导入「${name}」政策，识别 ${school.matches.length} 项赛事`);
-}
-
-function cancelImport() {
-  pending = null;
-  $panel.hidden = true;
-  $pdfFile.value = '';
-}
-
-/* ---------- 保存 ---------- */
-function save() {
-  settings.school = $school.value;
-  settings.major = $major.value;
-  settings.leadDays = Number($lead.value);
-  settings.widget = $widget.checked;
-  chrome.storage.local.set({ settings }).then(() => {
-    chrome.runtime.sendMessage({ type: 'recheck' }).catch(() => {});
-    render();
-  });
-}
-
-/* ---------- 渲染：政策栏 ---------- */
 function renderPolicy() {
   const cur = currentSchool();
-  $delSchool.hidden = !cur;
-  if (settings.school === 'nju') {
-    $schoolBadge.textContent = '南京大学 · 推免加分赛事日历';
-    $policy.innerHTML =
-      `依据 <a href="${D.POLICY.school.url}" target="_blank">校推免加分办法</a>：` +
-      `加分总额≤0.3，同类成果原则上只取一项。各学院另有补充认定赛事` +
-      `（<a href="${D.POLICY.ese.url}" target="_blank">电子</a> · ` +
-      `<a href="${D.POLICY.soft.url}" target="_blank">软件</a> · ` +
-      `<a href="${D.POLICY.law.url}" target="_blank">法学院</a>细则），` +
-      `标注「未列明」的赛事以本学院当年细则为准。`;
-  } else if (cur) {
-    $schoolBadge.textContent = cur.name + ' · 已导入政策';
-    $policy.innerHTML =
-      `<b>${cur.name}</b>（来源：${cur.fileName}）：` +
-      (cur.summary.length ? cur.summary.join('；') : '未提取到加分条款，请查看原文。') +
-      `　识别认定赛事 <b>${cur.matches.length}</b> 项，见卡片「本校认定」标签。` +
-      `<details><summary>查看政策原文</summary><pre></pre></details>`;
-    $policy.querySelector('pre').textContent = cur.text;
-  } else {
-    $schoolBadge.textContent = '通用模式 · 赛事时间全国适用';
-    $policy.innerHTML =
-      '赛事时间为全国性安排，适用于各高校；可点右上「＋ 导入政策PDF」录入本校推免加分办法，' +
-      '自动识别认定赛事。加分与认定以<b>本校及本院系当年推免细则</b>为准。';
-  }
-  $policy.querySelectorAll('a').forEach(a =>
-    a.addEventListener('click', e => { e.preventDefault(); chrome.tabs.create({ url: a.href }); }));
-}
-
-/* ---------- 渲染：概览与筛选 ---------- */
-function renderStats(views, comps, now) {
-  const open = views.filter(x => x.v.status === 'open').length;
-  const urgent = views.filter(x => x.v.regEnd && x.v.regEnd >= now && D.daysUntil(x.v.regEnd, now) <= 30).length;
-  const soon = views.filter(x => x.v.status === 'upcoming' && x.v.daysTo <= 60).length;
-  const on = comps.filter(c => !settings.disabled[c.id]).length;
-  const tiles = [
-    { k: 'open', label: '报名进行中', value: open, tone: 'var(--open)' },
-    { k: 'urgent', label: '30天内截止', value: urgent, tone: 'var(--urgent)' },
-    { k: 'soon', label: '60天内开始', value: soon, tone: 'var(--soon)' },
-    { k: 'on', label: '已开启提醒', value: on, tone: 'var(--pri)' },
-  ];
-  $stats.innerHTML = tiles.map((t, i) =>
-    `<div class="stat" style="--i:${i};--tone:${t.tone}"><b data-k="${t.k}" data-count="${t.value}">${t.value}</b><span>${t.label}</span></div>`
-  ).join('');
-  $stats.querySelectorAll('b').forEach(b => {
-    const k = b.dataset.k;
-    countUp(b, Number(b.dataset.count), lastStats ? lastStats[k] : 0);
-  });
-  lastStats = { open, urgent, soon, on };
-}
-
-function renderFilters(views) {
-  const count = {
-    all: views.length,
-    open: views.filter(x => x.v.status === 'open').length,
-    soon: views.filter(x => x.v.status === 'upcoming' || x.v.status === 'pending').length,
-    closed: views.filter(x => x.v.status === 'closed').length,
-  };
-  const defs = [
-    ['all', '全部'], ['open', '报名中'], ['soon', '即将开始'], ['closed', '已截止'],
-  ];
-  $filters.innerHTML = defs.map(([k, label]) =>
-    `<button class="chip${filter === k ? ' on' : ''}" data-f="${k}">${label}<i>${count[k]}</i></button>`
-  ).join('');
-}
-
-/* ---------- 渲染：卡片 ---------- */
-function bonusTag(comp) {
-  const cur = currentSchool();
+  const body = $('policyBody');
+  $('delSchool').hidden = !cur;
   if (cur) {
-    return cur.matches.includes(comp.id)
-      ? '<span class="tag custom">本校认定</span>'
-      : '<span class="tag none">未列明</span>';
+    $('schoolBadge').textContent = `${cur.name} · 已匹配 ${cur.matches.length} 项赛事`;
+    const source = document.createElement('p');
+    source.textContent = '导入文件　' + cur.fileName;
+    const summary = document.createElement('p');
+    summary.textContent = cur.summary.join('；') || '未提取到明显的加分条款，请核对原文。';
+    const full = document.createElement('details');
+    const title = document.createElement('summary');
+    title.textContent = '查看政策原文';
+    const text = document.createElement('pre');
+    text.textContent = cur.text;
+    full.append(title, text);
+    // 学校名、文件名、PDF 正文和摘要只作为文字显示。
+    body.replaceChildren(source, summary, full);
+  } else if (settings.school === 'nju') {
+    $('schoolBadge').textContent = '南京大学 · 校级办法与院系推免细则';
+    body.innerHTML = `<p>依据 <a href="${D.POLICY.school.url}" target="_blank" rel="noopener">校推免加分办法</a>，加分总额不超过 0.3，同类成果原则上只取一项。另见
+      <a href="${D.POLICY.ese.url}" target="_blank" rel="noopener">电子学院</a>、
+      <a href="${D.POLICY.soft.url}" target="_blank" rel="noopener">软件学院</a> 和
+      <a href="${D.POLICY.law.url}" target="_blank" rel="noopener">法学院</a> 的细则。未列明的赛事请向院系核实。</p>`;
+  } else {
+    $('schoolBadge').textContent = '其他高校 · 通用赛事时间';
+    body.textContent = '已隐藏南大校内项目。可导入本校推免政策 PDF，核对政策中提及的赛事。';
   }
-  if (settings.school !== 'nju') return '<span class="tag none">以本校细则为准</span>';
-  const t = comp.bonus.tag;
-  const cls = t === '未列明' ? 'none' : (t === '校级重大赛事' ? 'school' : '');
-  return `<span class="tag ${cls}">${t}</span>`;
 }
 
-function statusPill(v) {
-  if (v.status === 'open') {
-    const urgent = v.daysTo <= 7;
-    return `<span class="pill ${urgent ? 'urgent' : 'open'}">报名进行中 · 剩 ${v.daysTo} 天</span>`;
-  }
-  if (v.status === 'upcoming') return `<span class="pill soon">${v.daysTo} 天后开始报名</span>`;
-  if (v.status === 'pending') {
-    const urgent = v.daysTo <= 14;
-    return `<span class="pill ${urgent ? 'urgent' : 'soon'}">距报名截止 ${v.daysTo} 天</span>`;
-  }
-  return '<span class="pill closed">本届已截止</span>';
+/* ---------- 导入与删除 ---------- */
+function updateMatchCount() {
+  const n = $('matchList').querySelectorAll('input:checked').length;
+  $('ipMatchCount').textContent = `已匹配 ${n} 项赛事，展开核对或修改`;
 }
 
-function countdownChip(v) {
-  if (v.status === 'closed' || v.daysTo == null) return '';
-  const unit = v.status === 'upcoming' ? '天后开始' : '天后截止';
-  return `<span class="cd"><b data-count="${v.daysTo}">${v.daysTo}</b><em>${unit}</em></span>`;
-}
-
-function windowText(v) {
-  const est = v.estimated ? '预计 ' : '';
-  if (v.regStart && v.regEnd) return `${est}<b>${D.fmtDate(v.regStart)} – ${D.fmtDate(v.regEnd)}</b> 报名`;
-  if (v.regEnd) return `${est}<b>${D.fmtDate(v.regEnd)}</b> 报名截止`;
-  return '';
-}
-
-function progressBar(v, now) {
-  if (v.status !== 'open' || !v.regStart || !v.regEnd) return '';
-  const pct = Math.min(100, Math.max(2, Math.round((now - v.regStart) / (v.regEnd - v.regStart) * 100)));
-  return `<div class="bar"><i style="--p:${pct}%"></i></div><div class="bar-note">报名窗口已过 ${pct}%</div>`;
-}
-
-function render() {
-  renderPolicy();
-  const now = new Date();
-  const comps = D.COMPETITIONS.filter(c => c.majors.includes(settings.major));
-  const views = comps.map(c => ({ c, v: D.getSchedule(c, now) })).filter(x => x.v);
-  const rank = s => (s === 'open' ? 0 : (s === 'upcoming' || s === 'pending') ? 1 : 2);
-  views.sort((a, b) => {
-    const r = rank(a.v.status) - rank(b.v.status);
-    if (r !== 0) return r;
-    const ta = a.v.target ? a.v.target.getTime() : (a.v.regEnd ? a.v.regEnd.getTime() : Infinity);
-    const tb = b.v.target ? b.v.target.getTime() : (b.v.regEnd ? b.v.regEnd.getTime() : Infinity);
-    return ta - tb;
-  });
-
-  renderStats(views, comps, now);
-  renderFilters(views);
-
-  const shown = views.filter(({ v }) => {
-    if (filter === 'open') return v.status === 'open';
-    if (filter === 'soon') return v.status === 'upcoming' || v.status === 'pending';
-    if (filter === 'closed') return v.status === 'closed';
-    return true;
-  });
-
-  $list.innerHTML = '';
-  if (!shown.length) { $list.innerHTML = '<div class="empty">该筛选下暂无赛事</div>'; return; }
-
-  shown.forEach(({ c, v }, i) => {
-    const off = !!settings.disabled[c.id];
-    const urgent = v.status !== 'closed' && v.daysTo != null && v.daysTo <= 7;
-    const card = document.createElement('div');
-    card.className = 'card' + (off ? ' off' : '') + (urgent ? ' urgent' : '');
-    card.dataset.status = v.status;
-    card.style.setProperty('--i', Math.min(i, 12));
-
-    const histHtml = (c.history || []).map(h => {
-      const parts = [];
-      if (h.regStart || h.regEnd) parts.push(`报名：${h.regStart ? h.regStart + ' 起' : ''}${h.regEnd ? '，' + h.regEnd + ' 截止' : ''}${h.approx ? '（约）' : ''}`);
-      if (h.submission) parts.push(`材料/作品提交：${h.submission}`);
-      if (h.eventStart) parts.push(`比赛：${h.eventStart}${h.eventEnd ? ' – ' + h.eventEnd : ''}`);
-      if (h.eventText) parts.push(h.eventText);
-      return `<div class="hist"><b>${h.label || h.year + '年'}</b>：${parts.join('；')}</div>`;
-    }).join('');
-    const srcHtml = (c.sources || []).map((u, k) => `<a href="${u}" target="_blank" class="src">来源${k + 1}</a>`).join('');
-
-    card.innerHTML = `
-      <i class="accent"></i>
-      <div class="row1">
-        <span class="name" title="点击打开赛事官网">${c.short}</span>
-        ${countdownChip(v)}
-        ${bonusTag(c)}
-        <label class="switch" title="开启/关闭该赛事提醒"><input type="checkbox" ${off ? '' : 'checked'}></label>
-      </div>
-      <div class="line">${statusPill(v)} ${windowText(v)}</div>
-      ${progressBar(v, now)}
-      ${v.submission ? `<div class="line">材料/作品提交截止：${v.estimated ? '预计 ' : ''}<b>${D.fmtDate(v.submission)}</b></div>` : ''}
-      ${v.eventText ? `<div class="line">${v.eventText}</div>` : ''}
-      <div class="meta">${c.name} · ${v.label} · ${D.confidenceLabel(c.confidence)}</div>
-      <div class="links"><a href="${c.website}" target="_blank" class="site">官网</a>${srcHtml}</div>
-      <details class="hist-box">
-        <summary>往年时间与说明</summary>
-        ${histHtml || '<div class="hist">暂无往年确切时间，按规律粗略估计。</div>'}
-        <div class="note">加分：${c.bonus.detail}</div>
-        <div class="note">${c.note || ''}</div>
-      </details>`;
-
-    card.querySelector('.name').addEventListener('click', () => chrome.tabs.create({ url: c.website }));
-    card.querySelector('.switch input').addEventListener('change', e => {
-      if (e.target.checked) delete settings.disabled[c.id];
-      else settings.disabled[c.id] = true;
-      chrome.storage.local.set({ settings }).then(() => {
-        chrome.runtime.sendMessage({ type: 'recheck' }).catch(() => {});
-        toast(e.target.checked ? `已开启「${c.short}」提醒` : `已关闭「${c.short}」提醒`);
-        render();
-      });
+async function onPdfPicked() {
+  const file = $('pdfFile').files[0];
+  if (!file) return;
+  $('pdfFile').value = '';
+  const controller = new AbortController();
+  parsing?.abort();
+  parsing = controller;
+  pending = null;
+  $('ipSave').disabled = true;
+  $('ipFile').textContent = file.name + ' · 正在读取…';
+  $('pdfPreview').textContent = '';
+  $('schoolName').value = '';
+  $('schoolName').disabled = true;
+  $('ipMatches').hidden = true;
+  $('ipMatches').open = false;
+  $panel.showModal();
+  try {
+    const result = await P.readPdf(file, controller.signal, (i, total) => {
+      $('ipFile').textContent = `${file.name} · 正在解析第 ${i} / ${total} 页`;
     });
-    card.querySelectorAll('a').forEach(a =>
-      a.addEventListener('click', e => { e.preventDefault(); chrome.tabs.create({ url: a.href }); }));
-    $list.appendChild(card);
-  });
-
-  // 卡片内倒计时数字滚动
-  $list.querySelectorAll('.cd b').forEach(b => countUp(b, Number(b.dataset.count), 0));
+    if (controller.signal.aborted) return;
+    pending = result;
+    $('ipFile').textContent = `${file.name} · ${result.pages} 页`;
+    $('schoolName').disabled = false;
+    $('schoolName').value = P.guessSchoolName(result.text, file.name);
+    const matched = D.COMPETITIONS.filter(c => result.matches.includes(c.id));
+    $('pdfPreview').textContent = (result.summary.join('\n') || '未提取到明显的加分条款，请核对原文。')
+      + '\n\n自动匹配　' + (matched.map(c => c.short).join('、') || '无');
+    $('matchList').replaceChildren(...D.COMPETITIONS.filter(c => !c.school).map(c => {
+      const label = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.value = c.id;
+      box.checked = result.matches.includes(c.id);
+      label.append(box, c.short);
+      return label;
+    }));
+    updateMatchCount();
+    $('ipMatches').hidden = false;
+    $('ipSave').disabled = false;
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    $('ipFile').textContent = file.name;
+    $('pdfPreview').textContent = '解析失败，请换用未加密的文字版 PDF。\n' + error.message;
+  }
 }
 
-/* 悬浮窗等其他页面修改设置时实时同步 */
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.settings) {
-    settings = Object.assign({}, DEFAULT_SETTINGS, changes.settings.newValue || {});
-    rebuildSchoolOptions();
-    $major.value = settings.major;
-    $lead.value = String(settings.leadDays);
-    $widget.checked = settings.widget !== false;
-    render();
+async function saveImport() {
+  if (!pending || $('ipSave').disabled) return;
+  const name = $('schoolName').value.trim();
+  if (!name) {
+    $('schoolName').focus();
+    $('ipFile').textContent = '请填写学校名称。';
+    return;
   }
+  const matches = Array.from($('matchList').querySelectorAll('input:checked'), box => box.value);
+  const { text, summary, fileName } = pending;
+  const school = { id: 'sch-' + Date.now(), name, text, summary, matches, fileName, addedAt: Date.now() };
+  $('ipSave').disabled = true;
+  const ok = await save(s => {
+    s.schools.push(school);
+    s.school = school.id;
+  }, `已导入「${name}」政策，匹配 ${matches.length} 项赛事`);
+  if (ok) $panel.close();
+  else $('ipSave').disabled = false;
+}
+
+function confirmDelete() {
+  const school = currentSchool();
+  if (!school) return;
+  $('deleteMessage').textContent = `将移除「${school.name}」的政策原文和匹配记录。删除后无法恢复。`;
+  $('deletePanel').showModal();
+  $('deleteConfirm').onclick = async () => {
+    $('deletePanel').close();
+    await save(s => {
+      s.schools = s.schools.filter(item => item.id !== school.id);
+      if (s.school === school.id) s.school = 'other';
+    }, '已删除该校政策');
+  };
+}
+
+/* ---------- 卡片与筛选 ---------- */
+function bonusTag(c) {
+  const cur = currentSchool();
+  if (cur) return cur.matches.includes(c.id) ? '政策匹配' : '未匹配';
+  return settings.school === 'nju' ? c.bonus.tag : '';
+}
+
+function historyHtml(c, v) {
+  const rows = (c.history || []).map(h => {
+    const parts = [];
+    if (h.regEnd) parts.push('报名 ' + (h.regStart ? h.regStart + ' 至 ' : '') + h.regEnd + ' 截止' + (h.approx ? '（约）' : ''));
+    if (h.submission) parts.push('材料或作品提交 ' + h.submission);
+    if (h.eventStart) parts.push('比赛 ' + h.eventStart + (h.eventEnd ? ' 至 ' + h.eventEnd : ''));
+    if (h.eventText) parts.push(h.eventText);
+    return `<p><b>${h.label || h.year + '年'}</b>　${parts.join('；')}</p>`;
+  }).join('');
+  const bonus = settings.school === 'nju' ? `<p><b>加分说明</b>　${c.bonus.detail}</p>` : '';
+  return `<details class="hist-box">
+    <summary>时间与说明</summary>
+    <div class="history">
+      <p><b>当前届次</b>　${v.label}</p>
+      <p><b>时间依据</b>　${D.confidenceLabel(c.confidence)}</p>
+      ${rows || '<p>暂无往年确切时间，按规律粗略估计。</p>'}
+      ${bonus}
+      <p>${c.note || ''}</p>
+    </div>
+  </details>`;
+}
+
+function createCard(c, v, now) {
+  const card = document.createElement('article');
+  card.className = 'card';
+  card.setAttribute('aria-label', c.short);
+  card.dataset.id = c.id;
+  card.dataset.status = v.status;
+  const date = d => `<time datetime="${D.dateKey(d)}">${D.dateKey(d).replaceAll('-', '.')}</time>`;
+  const countdown = v.daysTo ? `<b>${v.daysTo}</b> 天后` : '<b>今天</b>';
+  const tag = bonusTag(c);
+  const muted = ['未列明', '未匹配'].includes(tag);
+  const range = v.regStart ? date(v.regStart) + ' – ' + date(v.regEnd) : date(v.regEnd) + ' 截止';
+  const status = { open: '报名中', submission: '报名已截止', pending: '开始日待定' }[v.status];
+  const percent = v.status === 'open' ? Math.round((now - v.regStart) / (v.regEnd - v.regStart) * 100) : 0;
+  const sources = (c.sources || []).map((url, i) =>
+    `<a href="${url}" rel="noopener" target="_blank">来源 ${i + 1}</a>`).join('');
+  // 模板内容均来自内置赛事库；自定义学校信息只在 renderPolicy 中以纯文本展示。
+  card.innerHTML = `
+    <div class="card-top">
+      <a class="name" href="${c.website}" target="_blank" rel="noopener" title="打开赛事官网">${c.short}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+      ${tag ? `<span class="tag ${muted ? 'muted' : ''}">${tag}</span>` : ''}
+      <input class="switch" type="checkbox" aria-label="${c.short}提醒" title="开启或关闭该赛事提醒">
+    </div>
+    <p class="full-name"></p>
+    <div class="milestone">
+      <strong class="cd${v.daysTo <= 7 ? ' urgent' : ''}">${countdown} ${v.targetLabel}</strong>
+      ${status ? `<span class="state">${status}</span>` : ''}
+    </div>
+    <div class="dates">
+      <div>报名　${range}</div>
+      ${v.submission && +v.submission !== +v.regEnd ? `<div>提交　${date(v.submission)}</div>` : ''}
+      ${v.estimated ? '<span class="estimate">预计</span>' : ''}
+    </div>
+    ${v.status === 'open' ? `<progress max="100" value="${percent}" aria-label="报名进度" title="报名窗口已过 ${percent}%"></progress>` : ''}
+    <div class="card-bottom">
+      <div class="sources"><a href="${c.website}" target="_blank" rel="noopener">官网</a>${sources}</div>
+      ${historyHtml(c, v)}
+    </div>`;
+  const full = card.querySelector('.full-name');
+  full.title = full.textContent = c.name;
+  return card;
+}
+
+function normalize(text) {
+  return text.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+}
+
+function buildCards() {
+  const now = new Date();
+  renderedDay = D.dateKey(now);
+  $('today').dateTime = renderedDay;
+  $('today').textContent = now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' });
+  const comps = D.competitionsFor(settings);
+  entries = D.topUpcoming(comps, now, comps.length).map(({ c, v }) => {
+    const card = createCard(c, v, now);
+    const keywords = [c.short, c.name, c.id, ...(D.ALIASES[c.id] || [])].map(normalize);
+    return { c, v, card, toggle: card.querySelector('.switch'), keywords, due: D.dueWithin(v, now) };
+  });
+  $list.replaceChildren(...entries.map(e => e.card));
+  applyFilters();
+}
+
+function applyFilters() {
+  const query = normalize($query.value);
+  const counts = Object.fromEntries(Array.from(filterButtons, b => [b.dataset.filter, 0]));
+  for (const { c, v, card, toggle, keywords, due } of entries) {
+    const enabled = !settings.disabled[c.id];
+    toggle.checked = enabled;
+    card.classList.toggle('off', !enabled);
+    const match = !query || keywords.some(s => s.includes(query));
+    const states = {
+      all: true, open: v.status === 'open', due,
+      soon: v.status === 'upcoming' && v.daysTo <= 60,
+      upcoming: v.status === 'upcoming' || v.status === 'pending',
+      submission: v.status === 'submission', enabled, disabled: !enabled,
+    };
+    if (match) for (const key in states) if (states[key]) counts[key]++;
+    card.hidden = !match || !states[filter];
+  }
+  for (const button of filterButtons) {
+    const key = button.dataset.filter;
+    button.setAttribute('aria-pressed', String(filter === key));
+    button.querySelector('span, strong').textContent = counts[key];
+  }
+  $('empty').hidden = counts[filter] > 0;
+  $('results').textContent = `当前显示 ${counts[filter]} 项赛事`;
+}
+
+async function init() {
+  for (const m of D.MAJORS) $major.add(new Option(m.name, m.id));
+  syncSettings((await chrome.storage.local.get('settings')).settings);
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.settings) syncSettings(changes.settings.newValue);
+  });
+
+  for (const field of [$major, $school, $lead, $widget]) {
+    field.addEventListener('change', () => {
+      const value = field === $widget ? field.checked : field === $lead ? Number(field.value) : field.value;
+      save(s => { s[field.id] = value; });
+    });
+  }
+  $list.addEventListener('change', event => {
+    const toggle = event.target;
+    if (!toggle.matches('.switch')) return;
+    const { c } = entries.find(e => e.toggle === toggle);
+    const on = toggle.checked;
+    save(s => {
+      if (on) delete s.disabled[c.id];
+      else s.disabled[c.id] = true;
+    }, `已${on ? '开启' : '关闭'}「${c.short}」提醒`);
+  });
+
+  $query.addEventListener('input', applyFilters);
+  for (const button of filterButtons) {
+    button.addEventListener('click', () => {
+      filter = filter === button.dataset.filter ? 'all' : button.dataset.filter;
+      applyFilters();
+    });
+  }
+  $('reset').addEventListener('click', () => {
+    filter = 'all';
+    $query.value = '';
+    applyFilters();
+    $query.focus();
+  });
+  $('openTab').addEventListener('click', () => chrome.tabs.create({ url: chrome.runtime.getURL('popup.html?mode=tab') }));
+  $('importBtn').addEventListener('click', () => $('pdfFile').click());
+  $('pdfFile').addEventListener('change', onPdfPicked);
+  $('matchList').addEventListener('change', updateMatchCount);
+  $('ipSave').addEventListener('click', saveImport);
+  $('ipCancel').addEventListener('click', () => $panel.close());
+  $panel.addEventListener('close', () => {
+    parsing?.abort();
+    pending = null;
+  });
+  $('delSchool').addEventListener('click', confirmDelete);
+  $('deleteCancel').addEventListener('click', () => $('deletePanel').close());
+
+  // 常驻标签页跨日时刷新，休眠后重新可见时也进行校准。
+  async function checkNotificationPermission() {
+    $('notificationHint').hidden = await chrome.notifications.getPermissionLevel() !== 'denied';
+  }
+  function refreshDay() {
+    if (D.dateKey(new Date()) !== renderedDay) buildCards();
+  }
+  function atMidnight() {
+    const next = new Date();
+    next.setHours(24, 0, 0, 0);
+    setTimeout(() => { refreshDay(); atMidnight(); }, next - Date.now() + 100);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      refreshDay();
+      checkNotificationPermission();
+    }
+  });
+  checkNotificationPermission();
+  atMidnight();
+}
+
+init().catch(error => {
+  console.error('加载赛事失败', error);
+  $list.textContent = '加载赛事失败，请重新打开扩展。';
 });
-
-init();
-
-/* 视口过窄时给出提示（多见于浏览器页面缩放被调大） */
-(function watchNarrow() {
-  const hint = document.getElementById('narrowHint');
-  if (!hint) return;
-  const check = () => { hint.hidden = window.innerWidth >= 300; };
-  window.addEventListener('resize', check);
-  check();
-})();
