@@ -48,6 +48,7 @@ data.js            赛事数据 + 日程推算 + 政策识别别名（弹窗/后
 background.js      定时检查、系统通知、角标
 floating.js        网页悬浮窗（content script，Shadow DOM 隔离样式）
 popup.html/css/js  弹窗界面（概览、筛选、PDF 导入面板、触发动画）
+popup-mode.js     首帧前判定"真实弹窗 / 标签页"并给弹窗一个确定宽度（避免弹窗塌缩成窄条）
 vendor/            pdf.js 与中文字符映射（离线本地，不联网）
 icons/             图标
 test.js            日程推算逻辑自测（node test.js，71 项断言）

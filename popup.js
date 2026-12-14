@@ -401,3 +401,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 init();
+
+/* 视口过窄时给出提示（多见于浏览器页面缩放被调大） */
+(function watchNarrow() {
+  const hint = document.getElementById('narrowHint');
+  if (!hint) return;
+  const check = () => { hint.hidden = window.innerWidth >= 300; };
+  window.addEventListener('resize', check);
+  check();
+})();
