@@ -6,6 +6,7 @@ const $ = id => document.getElementById(id);
 const $school = $('school'), $major = $('major'), $lead = $('leadDays'), $widget = $('widget');
 const $list = $('list'), $query = $('search'), $panel = $('importPanel');
 const filterButtons = document.querySelectorAll('[data-filter]');
+const pendingReminders = new Map();
 let settings, entries = [], renderedDay, month, events;
 let filter = 'all', selectedDay = '', autoOpened;
 let toastTimer, pending, parsing;
@@ -215,8 +216,8 @@ function countdown({ key, label, days }) {
   return key === 'open' ? `${days} 天后开始报名` : `距${event} ${days} 天`;
 }
 
-function renderSpotlight() {
-  const item = A.highlight(entries, settings.disabled);
+function renderSpotlight(disabled) {
+  const item = A.highlight(entries, disabled);
   $('spotlight').hidden = !item || !!(selectedDay || $query.value.trim() || filter !== 'all');
   if ($('spotlight').hidden) return;
   const { c, v, next } = item;
@@ -346,11 +347,14 @@ function buildCards() {
 function applyFilters() {
   const query = $query.value.trim();
   const focused = document.activeElement;
-  const { shown, counts } = A.filterEntries(entries, settings.disabled, { query, filter, day: selectedDay });
+  // 等待存储锁时，其他标签页的较早写入不应让刚刚点击的铃铛跳回去。
+  const disabled = { ...settings.disabled };
+  for (const [id, change] of pendingReminders) disabled[id] = !change.on;
+  const { shown, counts } = A.filterEntries(entries, disabled, { query, filter, day: selectedDay });
   const visible = new Set(shown.map(x => x.entry));
   for (const entry of entries) {
     const { c, card, toggle } = entry;
-    const off = !!settings.disabled[c.id];
+    const off = !!disabled[c.id];
     toggle.checked = !off;
     toggle.parentElement.title = off ? '已关闭提醒，点击开启' : '已开启提醒，点击关闭';
     card.classList.toggle('off', off);
@@ -378,8 +382,8 @@ function applyFilters() {
   $('emptyTitle').textContent = query ? '没找到相关赛事' : '暂无符合条件的赛事';
   $('emptyText').textContent = query ? '请检查关键词，或切换专业方向再试。' : '可以查看全部赛事，或换一个筛选条件。';
   $('results').textContent = `当前显示 ${shown.length} 项赛事`;
-  $('showEnabled').textContent = entries.filter(e => !settings.disabled[e.c.id]).length + ' 项已开启';
-  renderSpotlight();
+  $('showEnabled').textContent = entries.filter(e => !disabled[e.c.id]).length + ' 项已开启';
+  renderSpotlight(disabled);
   if (focused.matches('.switch') && focused.closest('article').hidden) {
     // 筛选已开/已关提醒时，切换后当前行会消失。
     (shown[0]?.entry.toggle || $('clearSelection')).focus({ preventScroll: true });
@@ -549,15 +553,21 @@ async function init() {
       save(s => { s[field.id] = value; });
     });
   }
-  $list.addEventListener('change', event => {
+  $list.addEventListener('change', async event => {
     const toggle = event.target;
     if (!toggle.matches('.switch')) return;
     const { c } = entries.find(e => e.toggle === toggle);
-    const on = toggle.checked;
-    save(s => {
-      if (on) delete s.disabled[c.id];
+    const change = { on: toggle.checked };
+    pendingReminders.set(c.id, change);
+    applyFilters();
+    const saved = await save(s => {
+      if (change.on) delete s.disabled[c.id];
       else s.disabled[c.id] = true;
-    }, `已${on ? '开启' : '关闭'}「${c.short}」提醒`);
+    });
+    if (pendingReminders.get(c.id) !== change) return;
+    pendingReminders.delete(c.id);
+    if (saved) toast(`已${change.on ? '开启' : '关闭'}「${c.short}」提醒`);
+    else applyFilters();
   });
 
   bindAgenda();
